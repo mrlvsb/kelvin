@@ -4,6 +4,7 @@ import tarfile
 from datetime import timedelta
 
 from django.core.exceptions import PermissionDenied
+import nh3
 from django.http import HttpRequest
 from django.http.response import Http404
 from django.utils import timezone
@@ -16,6 +17,23 @@ from typing import Any, NewType
 import requests
 from django.conf import settings
 from ipware import get_client_ip
+
+
+# Characters that are dangerous in HTML context and have no legitimate use in source filenames.
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>"\'&;`|]')
+
+
+def has_unsafe_filename(path: str) -> bool:
+    """
+    Returns True if any component of the path contains characters that could
+    be used for XSS or shell injection attacks.
+    Legitimate source files should never contain these characters.
+
+    Uses two layers of detection:
+    1. Regex for shell/HTML dangerous characters
+    2. nh3.is_html() to catch any HTML syntax patterns the regex might miss
+    """
+    return bool(_UNSAFE_FILENAME_CHARS.search(path)) or nh3.is_html(path)
 
 
 IPAddressString = NewType("IPAddressString", str)
