@@ -45,7 +45,6 @@ dependencies = [
     "networkx~=3.4",
     "pandas~=3.0",
     "lxml~=6.1",
-    "nh3>=0.3.3",
 ]
 
 [dependency-groups]
