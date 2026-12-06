@@ -19,6 +19,8 @@ from ..results import EvaluationResult
 
 DEFAULT_BUILD_TIMEOUT = timedelta(seconds=120)
 SOURCE_EXTENSIONS = (".c", ".cpp")
+# The names come from the sandbox, so their number is not bounded
+MAX_LISTED_EXECUTABLES = 10
 
 # Puts the compiler wrappers of the `kelvin/gcc` image in front of PATH.
 # The command is passed as positional arguments, so it is never interpreted by the shell.
@@ -80,9 +82,9 @@ class GccJob(Job):
                 raise BuildFailed(
                     f"{error}, the build timed out after {timeout.total_seconds():g}s"
                 )
-            if res.oom_killed:
-                raise BuildFailed(f"{error}, the build ran out of memory")
             if res.exit_code != 0:
+                if res.oom_killed:
+                    raise BuildFailed(f"{error}, the build ran out of memory")
                 raise BuildFailed(f"{error}, exit code {res.exit_code}")
 
         try:
@@ -187,5 +189,8 @@ def find_single_executable(dir: Path) -> str:
     if not executables:
         raise BuildFailed("No executable has been built.")
     elif len(executables) > 1:
-        raise BuildFailed(f"Multiple executables have been built: {', '.join(executables)}")
+        names = ", ".join(executables[:MAX_LISTED_EXECUTABLES])
+        if len(executables) > MAX_LISTED_EXECUTABLES:
+            names += f" and {len(executables) - MAX_LISTED_EXECUTABLES} more"
+        raise BuildFailed(f"Multiple executables have been built: {names}")
     return executables[0]

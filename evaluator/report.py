@@ -6,12 +6,18 @@ from .docker import SandboxResult
 
 # How much output of a single command is shown in a report.
 MAX_OUTPUT = 256 * 1024
+# How much of a command is shown, its arguments can come from the sandbox (e.g. source files).
+MAX_COMMAND = 4 * 1024
 
 # Operating system commands (e.g. OSC 8 hyperlinks), terminated by BEL or ESC \.
 # ansi_up would render hyperlinks as clickable links, so the sandbox could inject links
-OSC_REGEX = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
-# Any other escape character, which does not start a CSI sequence (`ESC [`, e.g. colors)
-NON_CSI_ESCAPE_REGEX = re.compile(r"\x1b(?!\[)")
+OSC_REGEX = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Control sequences (`ESC [ ...`). Only colors (SGR) are kept: ansi_up parses malformed sequences
+# in quadratic time and stops rendering the output at them.
+CSI_REGEX = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+SGR_REGEX = re.compile(r"\x1b\[[0-9;]*m")
+# Any escape character that does not start a color
+NON_SGR_ESCAPE_REGEX = re.compile(r"\x1b(?!\[[0-9;]*m)")
 
 
 def escape(text: str) -> str:
@@ -23,7 +29,10 @@ def escape(text: str) -> str:
 
 
 def render_command(cmd: list[str]) -> str:
-    return f"<code style='filter: opacity(.7);'>$ {escape(shlex.join(cmd))}</code>"
+    command = shlex.join(cmd)
+    if len(command) > MAX_COMMAND:
+        command = command[:MAX_COMMAND] + " ..."
+    return f"<code style='filter: opacity(.7);'>$ {escape(command)}</code>"
 
 
 def render_terminal_output(output: str) -> str:
@@ -34,9 +43,11 @@ def render_terminal_output(output: str) -> str:
     so it must not contain any HTML elements, only escaped text.
     """
     output = output.replace("\r\n", "\n")
-    # Remove the OSC sequences, and then every remaining escape character that does not start
-    # a CSI sequence, so that leftovers of crafted sequences cannot form a new OSC sequence
-    output = NON_CSI_ESCAPE_REGEX.sub("", OSC_REGEX.sub("", output)).rstrip()
+    output = OSC_REGEX.sub("", output)
+    output = CSI_REGEX.sub(lambda m: m[0] if SGR_REGEX.fullmatch(m[0]) else "", output)
+    # Remove every remaining escape character, so that leftovers of crafted sequences cannot form
+    # a new sequence
+    output = NON_SGR_ESCAPE_REGEX.sub("", output).rstrip()
     if not output:
         return ""
     return f"<kelvin-terminal-output>{escape(output)}</kelvin-terminal-output>"

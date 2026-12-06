@@ -6,7 +6,9 @@ import logging
 import math
 import os
 import shlex
+import signal
 import subprocess
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, TYPE_CHECKING, cast
@@ -275,39 +277,51 @@ def run_in_sandbox(
 
     logger.debug(f"executing in isolation: `{shlex.join(cmd)}`")
     deadline = math.ceil((timeout + SANDBOX_DEADLINE_GRACE).total_seconds())
-    # Note: `create` does not pull missing images, unlike `run`
-    container = cast(
-        Container,
-        docker_client().containers.create(
-            image.full_name(),
-            command=[
-                "timeout",
-                "-s",
-                "KILL",
-                str(deadline),
-                "sh",
-                "-c",
-                'exec "$@" 2>&1',
-                "sh",
-                *cmd,
-            ],
-            working_dir="/work",
-            user=f"{os.getuid()}:{os.getgid()}",
-            environment={"HOME": "/tmp", **(env or {})},
-            mounts=mounts,
-            # Has to be always explicit, the SDK default is a bridged network
-            network_mode="bridge" if limits.network == NetworkMode.Bridge else "none",
-            mem_limit=limits.memory,
-            memswap_limit=limits.memory,
-            ulimits=[Ulimit(name="fsize", soft=limits.fsize, hard=limits.fsize)],
-            pids_limit=SANDBOX_PIDS_LIMIT,
-            cap_drop=["ALL"],
-            security_opt=["no-new-privileges"],
-            log_config=SANDBOX_LOG_CONFIG,
-            labels={SANDBOX_LABEL: "1"},
-        ),
-    )
+    client = docker_client()
+    # Named up front, so that the container can be removed even if `create` fails halfway
+    name = f"kelvin-sandbox-{uuid.uuid4().hex}"
+    # rq enforces the job timeout with SIGALRM. If it interrupted `create`, the daemon would still
+    # create the container after we tried to remove it, so the signal is delayed until it exists.
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
     try:
+        # Note: `create` does not pull missing images, unlike `run`
+        container = cast(
+            Container,
+            client.containers.create(
+                image.full_name(),
+                command=[
+                    "timeout",
+                    "-s",
+                    "KILL",
+                    str(deadline),
+                    "sh",
+                    "-c",
+                    'exec "$@" 2>&1',
+                    "sh",
+                    *cmd,
+                ],
+                name=name,
+                working_dir="/work",
+                user=f"{os.getuid()}:{os.getgid()}",
+                environment={"HOME": "/tmp", **(env or {})},
+                mounts=mounts,
+                # Has to be always explicit, the SDK default is a bridged network
+                network_mode="bridge" if limits.network == NetworkMode.Bridge else "none",
+                mem_limit=limits.memory,
+                memswap_limit=limits.memory,
+                ulimits=[
+                    Ulimit(name="fsize", soft=limits.fsize, hard=limits.fsize),
+                    # Crashes would otherwise store core dumps on the host (e.g. systemd-coredump)
+                    Ulimit(name="core", soft=0, hard=0),
+                ],
+                pids_limit=SANDBOX_PIDS_LIMIT,
+                cap_drop=["ALL"],
+                security_opt=["no-new-privileges"],
+                log_config=SANDBOX_LOG_CONFIG,
+                labels={SANDBOX_LABEL: "1"},
+            ),
+        )
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         container.start()
         exit_code: int | None
         try:
@@ -327,10 +341,14 @@ def run_in_sandbox(
         attrs = cast(dict[str, Any], container.attrs)
         oom_killed = bool(attrs["State"]["OOMKilled"])
     finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         try:
-            container.remove(force=True)
+            client.api.remove_container(name, force=True, v=True)
         except docker.errors.NotFound:
             pass
+        except (docker.errors.APIError, requests.exceptions.RequestException) as e:
+            # Do not replace the result (or the original exception) with a cleanup error
+            logger.warning(f"could not remove sandbox container {name}: {e}")
 
     truncated = len(output) > max_output
     return SandboxResult(

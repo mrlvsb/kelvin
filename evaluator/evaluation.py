@@ -418,12 +418,18 @@ def parse_flags(value: Any, key: str) -> list[str]:
         return []
     if isinstance(value, str):
         try:
-            return shlex.split(value)
+            flags = shlex.split(value)
         except ValueError as e:
             raise WorkflowValidationError(f"`{key}` cannot be parsed: {e}")
-    if isinstance(value, list) and all(isinstance(item, (str, int, float)) for item in value):
-        return [str(item) for item in value]
-    raise WorkflowValidationError(f"`{key}` has to be a string or a list of flags")
+    elif isinstance(value, list) and all(isinstance(item, (str, int, float)) for item in value):
+        flags = [str(item) for item in value]
+    else:
+        raise WorkflowValidationError(f"`{key}` has to be a string or a list of flags")
+    # The compiler wrapper receives the flags one per line
+    for flag in flags:
+        if not flag or any(c in flag for c in "\n\r\0"):
+            raise WorkflowValidationError(f"`{key}` cannot contain empty flags or line breaks")
+    return flags
 
 
 def parse_output_filename(value: Any) -> str:

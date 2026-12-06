@@ -14,6 +14,7 @@ from evaluator.docker import (
 from evaluator.evaluation import WorkflowConfig, WorkflowValidationError
 from evaluator.jobs.gcc import (
     WITH_COMPILER_WRAPPER,
+    BuildFailed,
     GccJob,
     find_single_executable,
     find_sources,
@@ -88,6 +89,8 @@ pipeline:
         "output: ''",
         "flags: {a: b}",
         'flags: "-DX=\'unterminated"',
+        'flags: ["-Wall", ""]',
+        'flags: ["-DA\\nB"]',
         "makeflags: [[-j4]]",
         "before: apt-get install foo",
         "limits: {network: host}",
@@ -120,6 +123,16 @@ def test_find_executable_ignores_symlinks_and_directories(tmp_path: Path):
     program.chmod(0o755)
 
     assert find_single_executable(tmp_path) == "program"
+
+
+def test_find_executable_lists_at_most_ten_names(tmp_path: Path):
+    for i in range(12):
+        program = tmp_path / f"program{i:02}"
+        program.write_text("")
+        program.chmod(0o755)
+
+    with pytest.raises(BuildFailed, match=r"program09 and 2 more$"):
+        find_single_executable(tmp_path)
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")

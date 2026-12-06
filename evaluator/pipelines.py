@@ -158,9 +158,8 @@ class DockerPipe:
         result_dir = os.path.join(evaluation.result_path, self.id)
         os.mkdir(result_dir)
 
-        # The result files are only trusted if they were created during this run (by the
-        # entrypoint of the image). Remove anything with the same name that was uploaded by the
-        # student or created by an earlier job (e.g. by a Makefile in the gcc job).
+        # Remove result files uploaded by the student or created by an earlier job (e.g. by
+        # a Makefile in the gcc job), they must not be mistaken for the results of this job.
         for name in ("result.html", "piperesult.json"):
             remove_path(os.path.join(evaluation.submit_path, name))
 
