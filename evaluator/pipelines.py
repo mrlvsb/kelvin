@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 
 from .utils import parse_human_size
@@ -136,6 +137,16 @@ def prepare_container(name, before=None):
     return target_name
 
 
+def remove_path(path: str):
+    """
+    Removes a file, a symlink or a directory at `path`. Symlinks are never followed.
+    """
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
 class DockerPipe:
     def __init__(self, image, limits=None, before=None, **kwargs):
         self.image = image
@@ -146,6 +157,12 @@ class DockerPipe:
     def run(self, evaluation):
         result_dir = os.path.join(evaluation.result_path, self.id)
         os.mkdir(result_dir)
+
+        # The result files are only trusted if they were created during this run (by the
+        # entrypoint of the image). Remove anything with the same name that was uploaded by the
+        # student or created by an earlier job (e.g. by a Makefile in the gcc job).
+        for name in ("result.html", "piperesult.json"):
+            remove_path(os.path.join(evaluation.submit_path, name))
 
         image = prepare_container(docker_image(self.image), self.before)
         args = create_docker_cmd(evaluation, image, env=self.kwargs, limits=self.limits)
