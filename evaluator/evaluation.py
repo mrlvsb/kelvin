@@ -404,6 +404,41 @@ def parse_timeout(timeout: Any) -> datetime.timedelta:
     return parse_time_interval(timeout)
 
 
+def parse_string_list(value: Any, key: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise WorkflowValidationError(f"`{key}` has to be a list of strings")
+    return value
+
+
+def parse_flags(value: Any, key: str) -> list[str]:
+    """
+    Parses command-line flags, which can be either a string (`-Wall -g`) or a list of flags.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            return shlex.split(value)
+        except ValueError as e:
+            raise WorkflowValidationError(f"`{key}` cannot be parsed: {e}")
+    if isinstance(value, list) and all(isinstance(item, (str, int, float)) for item in value):
+        return [str(item) for item in value]
+    raise WorkflowValidationError(f"`{key}` has to be a string or a list of flags")
+
+
+def parse_output_filename(value: Any) -> str:
+    """
+    Parses the name of a built executable. It has to be a plain file name, because the executable
+    is renamed outside the sandbox (a directory in the path could be a symlink created by the build).
+    """
+    # The first character rules out options (`-main`), `.`, `..` and hidden files
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", value):
+        raise WorkflowValidationError(
+            f"`output` has to be a plain file name (e.g. `main`), not `{value}`"
+        )
+    return value
+
+
 def parse_config_jobs(value: list[Any]) -> list[WorkflowJob]:
     if not isinstance(value, list):
         raise WorkflowValidationError("Pipeline has to be a list of jobs")
@@ -411,6 +446,7 @@ def parse_config_jobs(value: list[Any]) -> list[WorkflowJob]:
     from . import pipelines
     from .jobs.tests import TestsJob
     from .jobs.autograder import AutoGraderJob
+    from .jobs.gcc import GccJob
 
     @serde.serde()
     class JobOptionsYaml:
@@ -454,6 +490,22 @@ def parse_config_jobs(value: list[Any]) -> list[WorkflowJob]:
                     limits=limits,
                     **kwargs,
                 )
+            elif job_type == "gcc":
+                # We construct the kwargs manually to keep the default argument values in GccJob
+                kwargs = {}
+                for key in ("flags", "ldflags", "cmakeflags", "makeflags"):
+                    if key in args:
+                        kwargs[key] = parse_flags(args.pop(key), key)
+                if "output" in args:
+                    kwargs["output"] = parse_output_filename(args.pop("output"))
+                if "timeout" in args:
+                    kwargs["timeout"] = parse_timeout(args.pop("timeout"))
+                if "before" in args:
+                    kwargs["before"] = parse_string_list(args.pop("before"), "before")
+                limits = parse_execution_limits(**args.pop("limits", {}))
+                # Unknown keys are ignored, like in the `tests` job
+
+                pipeline = GccJob(limits=limits, **kwargs)
             elif job_type == "auto_grader":
                 pipeline = AutoGraderJob(**args)
             else:
