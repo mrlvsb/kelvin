@@ -1,14 +1,26 @@
 import enum
+import functools
 import hashlib
 import json
 import logging
+import math
 import os
+import shlex
 import subprocess
 from dataclasses import dataclass
-from typing import Any, TYPE_CHECKING
+from datetime import timedelta
+from typing import Any, TYPE_CHECKING, cast
+
+import docker
+import docker.errors
+import requests
+from docker.models.containers import Container
+from docker.types import LogConfig, Mount, Ulimit
 
 if TYPE_CHECKING:
     from .evaluation import EvaluationPaths
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -103,6 +115,8 @@ def mib(mib: Bytes) -> Bytes:
 
 
 IMAGE_LIMITS = {
+    # The same file size limit as the legacy gcc pipe
+    "kelvin/gcc": ExecutionLimitsUpdate(fsize=mib(16)),
     "kelvin/dotnet": ExecutionLimitsUpdate(
         network=NetworkMode.Bridge, memory=mib(512), fsize=mib(128)
     ),
@@ -132,10 +146,7 @@ def create_docker_cmd(
 
     - `additional_args` can contain additional arguments for the `docker run` command itself.
     """
-    limits = ExecutionLimits.default()
-    limits = limits.update(IMAGE_LIMITS.get(image.name, ExecutionLimitsUpdate()))
-    if custom_limits is not None:
-        limits = limits.update(custom_limits)
+    limits = resolve_limits(image, custom_limits)
 
     if not cmd:
         cmd = []
@@ -192,6 +203,142 @@ def create_docker_cmd(
         image.full_name(),
         *cmd,
     ]
+
+
+def resolve_limits(
+    image: DockerImage, custom_limits: ExecutionLimitsUpdate | None = None
+) -> ExecutionLimits:
+    limits = ExecutionLimits.default()
+    limits = limits.update(IMAGE_LIMITS.get(image.name, ExecutionLimitsUpdate()))
+    if custom_limits is not None:
+        limits = limits.update(custom_limits)
+    return limits
+
+
+@dataclass
+class SandboxResult:
+    # Exit code of the command, or `None` if it was killed because of a timeout
+    exit_code: int | None
+    # Combined stdout and stderr, in the order in which the command produced it
+    output: str
+    # The output was longer than `max_output`, only its end was kept
+    truncated: bool
+    oom_killed: bool
+
+    @property
+    def timed_out(self) -> bool:
+        return self.exit_code is None
+
+
+# Bounds the size of the container log (on the host disk and in memory), which is how we read
+# the output. When the log is full, Docker drops its oldest part.
+SANDBOX_LOG_CONFIG = LogConfig(
+    type=LogConfig.types.JSON, config={"max-size": "2m", "max-file": "2"}
+)
+# Maximum number of processes (and threads) in a sandbox, protects against fork bombs.
+SANDBOX_PIDS_LIMIT = 256
+SANDBOX_KILL_TIMEOUT = timedelta(seconds=10)
+# The container also ends by itself this long after its timeout, in case the evaluator dies
+# (e.g. it is killed during a redeploy) before it could kill and remove the container.
+SANDBOX_DEADLINE_GRACE = timedelta(seconds=30)
+# Label of all sandbox containers, so that operators can list them
+# (`docker ps --filter label=kelvin.sandbox`).
+SANDBOX_LABEL = "kelvin.sandbox"
+
+
+@functools.cache
+def docker_client() -> docker.DockerClient:
+    # Created lazily (i.e. after rq forks the worker), honours `DOCKER_HOST`
+    return docker.from_env()
+
+
+def run_in_sandbox(
+    paths: "EvaluationPaths",
+    image: DockerImage,
+    cmd: list[str],
+    limits: ExecutionLimits,
+    timeout: timedelta,
+    max_output: Bytes,
+    env: dict[str, str] | None = None,
+) -> SandboxResult:
+    """
+    Runs `cmd` in a new container of `image`, with `paths.submit_dir` mounted at /work, and waits
+    until it finishes. The container is always removed before this function returns, so that no
+    process started by `cmd` survives it.
+    """
+    mounts = [Mount(target="/work", source=str(paths.submit_dir), type="bind")]
+    template_dir = paths.task_dir / "template"
+    if template_dir.is_dir():
+        mounts.append(
+            Mount(target="/template", source=str(template_dir), type="bind", read_only=True)
+        )
+
+    logger.debug(f"executing in isolation: `{shlex.join(cmd)}`")
+    deadline = math.ceil((timeout + SANDBOX_DEADLINE_GRACE).total_seconds())
+    # Note: `create` does not pull missing images, unlike `run`
+    container = cast(
+        Container,
+        docker_client().containers.create(
+            image.full_name(),
+            command=[
+                "timeout",
+                "-s",
+                "KILL",
+                str(deadline),
+                "sh",
+                "-c",
+                'exec "$@" 2>&1',
+                "sh",
+                *cmd,
+            ],
+            working_dir="/work",
+            user=f"{os.getuid()}:{os.getgid()}",
+            environment={"HOME": "/tmp", **(env or {})},
+            mounts=mounts,
+            # Has to be always explicit, the SDK default is a bridged network
+            network_mode="bridge" if limits.network == NetworkMode.Bridge else "none",
+            mem_limit=limits.memory,
+            memswap_limit=limits.memory,
+            ulimits=[Ulimit(name="fsize", soft=limits.fsize, hard=limits.fsize)],
+            pids_limit=SANDBOX_PIDS_LIMIT,
+            cap_drop=["ALL"],
+            security_opt=["no-new-privileges"],
+            log_config=SANDBOX_LOG_CONFIG,
+            labels={SANDBOX_LABEL: "1"},
+        ),
+    )
+    try:
+        container.start()
+        exit_code: int | None
+        try:
+            exit_code = container.wait(timeout=timeout.total_seconds())["StatusCode"]
+        except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError):
+            exit_code = None
+            try:
+                container.kill()
+            except docker.errors.APIError:
+                # The container has exited in the meantime
+                pass
+            # Make sure that the container has really stopped before we read its output
+            container.wait(timeout=SANDBOX_KILL_TIMEOUT.total_seconds())
+
+        output = container.logs(stdout=True, stderr=True)
+        container.reload()
+        attrs = cast(dict[str, Any], container.attrs)
+        oom_killed = bool(attrs["State"]["OOMKilled"])
+    finally:
+        try:
+            container.remove(force=True)
+        except docker.errors.NotFound:
+            pass
+
+    truncated = len(output) > max_output
+    return SandboxResult(
+        exit_code=exit_code,
+        output=output[-max_output:].decode("utf-8", errors="replace"),
+        truncated=truncated,
+        oom_killed=oom_killed,
+    )
 
 
 class ImageNotFoundException(BaseException):
