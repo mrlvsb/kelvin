@@ -49,12 +49,14 @@ logger = logging.getLogger(__name__)
 
 
 def attempt_email(email: Email, handle_email: Callable[[Email], None]) -> None:
+    # Count failed attempts so an undeliverable message does not block the queue.
     email.attempt_count += 1
     try:
+        logger.info(f"Trying to send e-mail to {email.receiver.email}")
         handle_email(email)
-        email.sent_at = timezone.now()
+        email.sent_at = datetime.datetime.now(datetime.UTC)
         logger.info("E-mail successfully sent")
-    except Exception:
+    except BaseException:
         logger.exception("Failure while sending e-mail")
     email.save(update_fields=["attempt_count", "sent_at"])
 
@@ -90,7 +92,7 @@ def with_email_to_send(handle_email: Callable[[Email], None]):
             emails.filter(sent_at__isnull=True, attempt_count__lte=5)
             .order_by("created_at")
             # Ensure that we lock the selected row when handling the e-mail, and skip already
-            # locked rows.
+            # skipped rows.
             .select_for_update(skip_locked=True)
             .first()
         )
@@ -115,7 +117,7 @@ def suppress_failure(func):
 
 
 def send_email(email: Email, *, connection=None) -> None:
-    logger.info("Sending e-mail %s to %s", email.pk, email.receiver.email)
+    logger.info(f"Sending an e-mail with subject `{email.subject}` to `{email.receiver.email}`")
     send_mail(
         f"[Kelvin] {email.subject}",
         message=strip_tags(email.text),
@@ -162,7 +164,8 @@ def try_send_deadline_reminders() -> None:
                     attempt_email(email, send)
 
 
-# Log failures so the scheduler keeps running this repeatable task.
+# If this job fails, and Django then fails to send an error e-mail about it, the job would get
+# descheduled. Instead, just log the error.
 @suppress_failure
 def try_send_email_from_queue():
     with_email_to_send(send_email)
