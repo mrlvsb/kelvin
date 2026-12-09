@@ -104,12 +104,19 @@ services:
     restart: unless-stopped
     command: "python manage.py rqworker default --with-scheduler"
     environment:
+      - DATABASE__HOST=db
+      - DATABASE__PORT=5432
+      - DATABASE__DB=${DATABASE__DB}
+      - DATABASE__USERNAME=${DATABASE__USERNAME}
+      - DATABASE__PASSWORD=${DATABASE__PASSWORD}
+      - KELVIN__HOST_URL=${KELVIN__HOST_URL}
       - REDIS__HOST=redis
       - REDIS__PORT=6379
       # For local development set debug to True in .env (e.g. disable TLS verification for HTTP client)
       - DEBUG=${DEBUG:-false}
       - DOCKER_HOST=docker_proxy:2375
     volumes:
+      - ${KELVIN__LOCAL_SETTINGS_PATH}:/app/kelvin/local_settings.py:ro
       # Mount /tmp/kelvin so Docker-in-Docker can access temporary evaluation directories
       - /tmp:/tmp
     networks:

@@ -6,7 +6,7 @@ from common.task_creator import create_repeatable_task
 
 class Command(BaseCommand):
     """
-    Periodically try to send an e-mail from the e-mail queue.
+    Periodically send queued e-mail and upcoming assignment deadline reminders.
     """
 
     def handle(self, *args, **opts):

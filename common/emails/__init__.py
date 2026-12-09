@@ -1,16 +1,16 @@
 import datetime
 import functools
 import logging
-import traceback
 from typing import Callable, TYPE_CHECKING
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.mail import send_mail
+from django.core.mail import get_connection, send_mail
 from django.db import transaction
 from django.http import HttpRequest
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.html import strip_tags
 
 from .models import Email
@@ -48,6 +48,17 @@ def send_email_points_assigned(
 logger = logging.getLogger(__name__)
 
 
+def attempt_email(email: Email, handle_email: Callable[[Email], None]) -> None:
+    email.attempt_count += 1
+    try:
+        handle_email(email)
+        email.sent_at = timezone.now()
+        logger.info("E-mail successfully sent")
+    except Exception:
+        logger.exception("Failure while sending e-mail")
+    email.save(update_fields=["attempt_count", "sent_at"])
+
+
 def with_email_to_send(handle_email: Callable[[Email], None]):
     """
     Tries to pop a single e-mail from the database and pass it to the closure.
@@ -63,7 +74,8 @@ def with_email_to_send(handle_email: Callable[[Email], None]):
     # Make sure that we do not send an e-mail more often than once every ten seconds
     # This can be relevant especially when Kelvin is being restarted and multiple jobs have been
     # queued up.
-    last_sent_email = Email.objects.filter(sent_at__isnull=False).order_by("-sent_at").first()
+    emails = Email.objects.filter(reminder_assignment__isnull=True)
+    last_sent_email = emails.filter(sent_at__isnull=False).order_by("-sent_at").first()
     now = datetime.datetime.now(datetime.UTC)
     if last_sent_email is not None and (now - last_sent_email.sent_at) < datetime.timedelta(
         seconds=10
@@ -75,30 +87,15 @@ def with_email_to_send(handle_email: Callable[[Email], None]):
 
     with transaction.atomic(durable=True):
         email = (
-            Email.objects.filter(sent_at__isnull=True, attempt_count__lte=5)
+            emails.filter(sent_at__isnull=True, attempt_count__lte=5)
             .order_by("created_at")
             # Ensure that we lock the selected row when handling the e-mail, and skip already
-            # skipped rows.
+            # locked rows.
             .select_for_update(skip_locked=True)
             .first()
         )
         if email:
-            # We want to increment the attempt count even if the handling fails
-            # Note that if the app crashes in the middle of the transaction, the increment could
-            # be lost, but that shouldn't be such a big problem.
-            # An alternative design would be to always increment the attempt count and then use
-            # some timeout in the table to avoid performing the e-mail send itself within the
-            # transaction.
-            email.attempt_count += 1
-            try:
-                logger.info(f"Trying to send e-mail to {email.receiver.email}")
-                handle_email(email)
-                # The function did not throw an exception, so mark the email as sent
-                email.sent_at = datetime.datetime.now(datetime.UTC)
-                logger.info("E-mail successfully sent")
-            except BaseException as e:
-                logger.error("Failure while sending e-mail\n{}", traceback.format_exception(e))
-            email.save()
+            attempt_email(email, handle_email)
 
 
 def suppress_failure(func):
@@ -117,28 +114,59 @@ def suppress_failure(func):
     return wrapper
 
 
-# If this job fails, and Django then fails to send an error e-mail about it, the job would get
-# descheduled. Instead, just log the error.
+def send_email(email: Email, *, connection=None) -> None:
+    logger.info("Sending e-mail %s to %s", email.pk, email.receiver.email)
+    send_mail(
+        f"[Kelvin] {email.subject}",
+        message=strip_tags(email.text),
+        html_message=email.text,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[email.receiver.email],
+        fail_silently=False,
+        connection=connection,
+    )
+
+
+@suppress_failure
+def try_send_deadline_reminders() -> None:
+    from .deadline_reminders import (
+        pending_deadline_reminders,
+        queue_deadline_reminders,
+        reminder_windows,
+    )
+
+    windows = reminder_windows()
+    if not windows:
+        return
+
+    queue_deadline_reminders(timezone.now(), windows)
+    reminder_ids = list(
+        pending_deadline_reminders(timezone.now(), windows).values_list("pk", flat=True)[:100]
+    )
+    if not reminder_ids:
+        return
+
+    with get_connection() as connection:
+        send = functools.partial(send_email, connection=connection)
+        for reminder_id in reminder_ids:
+            with transaction.atomic():
+                # Check that the reminder is still current before retrying or sending it.
+                email = (
+                    pending_deadline_reminders(timezone.now(), windows)
+                    .select_related("receiver")
+                    .select_for_update(of=("self",), skip_locked=True)
+                    .filter(pk=reminder_id)
+                    .first()
+                )
+                if email:
+                    attempt_email(email, send)
+
+
+# Log failures so the scheduler keeps running this repeatable task.
 @suppress_failure
 def try_send_email_from_queue():
-    """
-    Tries to pop a single (not yet sent) e-mail from the DB and send it.
-    """
-
-    def send(email: Email):
-        logger.info(f"Sending an e-mail with subject `{email.subject}` to `{email.receiver.email}`")
-        plain_msg = strip_tags(email.text)
-
-        send_mail(
-            f"[Kelvin] {email.subject}",
-            message=plain_msg,
-            html_message=email.text,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[email.receiver.email],
-            fail_silently=False,
-        )
-
-    with_email_to_send(send)
+    with_email_to_send(send_email)
+    try_send_deadline_reminders()
 
 
 def format_points(points: float) -> str:

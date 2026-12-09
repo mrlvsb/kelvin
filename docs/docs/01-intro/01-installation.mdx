@@ -148,3 +148,15 @@ Then you can start a worker with the following command (in kelvin root folder):
 ```bash
 uv run manage.py rqworker default evaluator --with-scheduler
 ```
+
+### Assignment deadline reminders
+
+Set the lead times in `kelvin/local_settings.py` (the `KELVIN__LOCAL_SETTINGS_PATH` file for Docker Compose).
+
+```python
+DEADLINE_REMINDER_HOURS = [24, 3, 1]
+```
+
+Use positive whole hours. An empty list disables reminders. Kelvin emails students with active accounts and an email address about published assignments in active semesters. Each student gets one reminder per assignment, deadline and configured lead time. If the worker misses a scheduled time, it sends only the most recent reminder still due.
+
+Set `KELVIN__HOST_URL` to the public hostname. Configure an email backend for the worker and restart it after changing settings. If the `email-send` scheduled task is missing, register it once with `python manage.py task_send_email`. For Docker Compose, run that command in the `evaluator_scheduler` service.
