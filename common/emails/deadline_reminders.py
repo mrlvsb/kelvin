@@ -6,7 +6,7 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.template.loader import render_to_string
 from django.urls import reverse
 
-from common.models import AssignedTask
+from common.models import AssignedTask, Submit
 
 from .models import Email
 
@@ -38,8 +38,9 @@ def queue_deadline_reminders(now: datetime, windows: list[tuple[int, int]]) -> N
                 reminder_hours=upper,
                 receiver_id=OuterRef("pk"),
             )
+            submissions = Submit.objects.filter(assignment=assignment, student_id=OuterRef("pk"))
             students = assignment.clazz.students.filter(is_active=True).exclude(email="")
-            students = students.filter(~Exists(reminders)).only("username")
+            students = students.filter(~Exists(reminders), ~Exists(submissions)).only("username")
             emails = []
             for student in students:
                 path = reverse(
@@ -81,10 +82,14 @@ def pending_deadline_reminders(now: datetime, windows: list[tuple[int, int]]) ->
         clazz__semester__active=True,
         clazz__students=OuterRef("receiver_id"),
     )
+    submissions = Submit.objects.filter(
+        assignment_id=OuterRef("reminder_assignment_id"), student_id=OuterRef("receiver_id")
+    )
     return (
         Email.objects.filter(
             due,
             Exists(eligible_assignments),
+            ~Exists(submissions),
             sent_at__isnull=True,
             attempt_count__lte=5,
             receiver__is_active=True,
