@@ -35,7 +35,7 @@ def ensure_can_comment(request, submit: Submit):
     if not submit.assignment.clazz.semester.active:
         raise HttpError(403, "You cannot modify comments from an inactive semester.")
     if has_comment_lockdown(request.user):
-        raise HttpError(403, "You cannot modify comments during a laboratory.")
+        raise HttpError(403, "You cannot modify comments during an exam or a laboratory.")
 
 
 @router.post("", url_name="create_submit_comment")

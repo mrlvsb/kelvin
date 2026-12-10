@@ -63,7 +63,7 @@ from common.submit import (
     is_file_small,
 )
 from common.upload import MAX_UPLOAD_FILECOUNT, TooManyFilesError
-from common.utils import is_teacher, assignment_ip_check
+from common.utils import is_teacher, assignment_ip_check, check_assignment_ip_access
 from evaluator.results import EvaluationResult
 from evaluator.evaluation import EvaluationContext
 from kelvin.settings import BASE_DIR, MAX_INLINE_CONTENT_BYTES
@@ -858,7 +858,6 @@ def raw_result_content(
     raise HttpException404()
 
 
-@assignment_ip_check
 def submit_download(
     request: HttpRequest, assignment_id: int, login: str, submit_num: int
 ) -> HttpResponse:
@@ -867,13 +866,17 @@ def submit_download(
     )
 
     if "token" in request.GET:
+        # Token-authorized download by the evaluator worker, which does not come from
+        # a classroom IP address, so the IP restriction must not apply here.
         token = signing.loads(request.GET["token"], max_age=3600)
         if token.get("submit_id") != submit.id:
             raise HttpException403()
     elif not request.user.is_authenticated:
         return redirect(f"{settings.LOGIN_URL}?next={request.path}")
-    elif not is_teacher(request.user) and request.user.username != submit.student.username:
-        raise HttpException403()
+    else:
+        check_assignment_ip_access(request, assignment_id)
+        if not is_teacher(request.user) and request.user.username != submit.student.username:
+            raise HttpException403()
 
     with io.BytesIO() as f:
         with tarfile.open(fileobj=f, mode="w:gz") as tar:
@@ -894,7 +897,6 @@ def ui(request: HttpRequest) -> HttpResponse:
 
 
 @csrf_exempt
-@assignment_ip_check
 def upload_results(
     request: HttpRequest, assignment_id: int, submit_num: int, login: str
 ) -> HttpResponse:

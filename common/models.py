@@ -269,7 +269,7 @@ class AssignedTask(models.Model):
             and datetime.datetime.now(datetime.timezone.utc) > self.deadline
         )
 
-    def is_allowed_from_ip(self, ip: str) -> bool:
+    def is_allowed_from_ip(self, ip: str | None) -> bool:
         allowed_rooms_list = self.allowed_rooms.prefetch_related("ip_ranges").all()
 
         if not allowed_rooms_list:

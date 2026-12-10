@@ -17,7 +17,6 @@ import requests
 from django.conf import settings
 from ipware import get_client_ip
 
-
 IPAddressString = NewType("IPAddressString", str)
 
 
@@ -120,35 +119,39 @@ def assignment_ip_check(function):
     """
 
     def wrapper(*args, **kwargs):
-        # this import is here to prevent cyclic dependency (.models uses is_teacher)
-        from .models import AssignedTask
-
-        request = args[0]
-
-        if is_teacher(request.user):
-            return function(*args, **kwargs)
-
-        assignment_id = kwargs.get("assignment_id")
-
-        try:
-            assignment = AssignedTask.objects.get(pk=assignment_id)
-        except AssignedTask.DoesNotExist:
-            raise Http404(f"AssignedTask with id {assignment_id} not found")
-
-        # allow after deadline
-        if assignment.deadline is not None and timezone.now() > assignment.deadline:
-            return function(*args, **kwargs)
-
-        if assignment.allowed_rooms:
-            ip = get_client_ip_address(request)
-            if assignment.is_allowed_from_ip(ip):
-                return function(*args, **kwargs)
-            else:
-                raise PermissionDenied("Access from this IP is not allowed")
-        else:
-            return function(*args, **kwargs)
+        check_assignment_ip_access(args[0], kwargs.get("assignment_id"))
+        return function(*args, **kwargs)
 
     return wrapper
+
+
+def check_assignment_ip_access(request: HttpRequest, assignment_id: int | None) -> None:
+    """
+    Raises PermissionDenied if the request is not allowed to access the given assignment
+    from its IP address. See `assignment_ip_check` for the exact rules.
+    """
+    # this import is here to prevent cyclic dependency (.models uses is_teacher)
+    from .models import AssignedTask
+
+    if is_teacher(request.user):
+        return
+
+    try:
+        assignment = AssignedTask.objects.get(pk=assignment_id)
+    except AssignedTask.DoesNotExist:
+        raise Http404(f"AssignedTask with id {assignment_id} not found")
+
+    from .task import DEFAULT_LOCKDOWN_BUFFER
+
+    # Allow some time after the deadline
+    if (
+        assignment.deadline is not None
+        and timezone.now() > assignment.deadline + DEFAULT_LOCKDOWN_BUFFER
+    ):
+        return
+
+    if not assignment.is_allowed_from_ip(get_client_ip_address(request)):
+        raise PermissionDenied("Access from this IP is not allowed")
 
 
 def download_source_to_path(source_url: str, destination_path: str) -> None:
