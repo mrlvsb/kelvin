@@ -17,8 +17,6 @@ import requests
 from django.conf import settings
 from ipware import get_client_ip
 
-from .task import DEFAULT_LOCKDOWN_BUFFER
-
 IPAddressString = NewType("IPAddressString", str)
 
 
@@ -143,6 +141,8 @@ def check_assignment_ip_access(request: HttpRequest, assignment_id: int | None) 
     except AssignedTask.DoesNotExist:
         raise Http404(f"AssignedTask with id {assignment_id} not found")
 
+    from .task import DEFAULT_LOCKDOWN_BUFFER
+
     # Allow some time after the deadline
     if (
         assignment.deadline is not None
@@ -150,9 +150,7 @@ def check_assignment_ip_access(request: HttpRequest, assignment_id: int | None) 
     ):
         return
 
-    if assignment.allowed_rooms and not assignment.is_allowed_from_ip(
-        get_client_ip_address(request)
-    ):
+    if not assignment.is_allowed_from_ip(get_client_ip_address(request)):
         raise PermissionDenied("Access from this IP is not allowed")
 
 
