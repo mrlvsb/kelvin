@@ -491,11 +491,27 @@ const rules = new DictRule({
         ],
         gcc: [
             new DockerPipeRule({
-                flags: [new ValueRule(), 'Flags for the gcc/g++ compiler.'],
-                output: [new ValueRule(), 'Built executable name <strong>-o main</strong>'],
-                ldflags: new ValueRule(),
-                cmakeflags: new ValueRule(),
-                makeflags: new ValueRule()
+                flags: [
+                    new ValueRule(),
+                    'Flags for the gcc/g++ compiler (a string or a list). They are added to every compiler call, also in CMake and make builds.'
+                ],
+                output: [
+                    new ValueRule(),
+                    'Built executable name (without a directory). By default <strong>main</strong>'
+                ],
+                ldflags: [new ValueRule(), 'Linker flags (a string or a list).'],
+                cmakeflags: [
+                    new ValueRule(),
+                    'CMake flags (a string or a list), if CMakeLists.txt is used.'
+                ],
+                makeflags: [
+                    new ValueRule(),
+                    'Make flags (a string or a list), if a Makefile is used.'
+                ],
+                timeout: [
+                    new ValueRule(),
+                    'Time limit of the whole build. By default <strong>120s</strong>'
+                ]
             }),
             'Build program with CMake, make or collect all files and compile them directly with <strong>gcc</strong> or <strong>g++</strong>'
         ],
