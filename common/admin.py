@@ -3,7 +3,7 @@ import ipaddress
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
-from django.db.models import F
+from django.db.models import F, Prefetch
 
 from django import forms
 
@@ -216,6 +216,29 @@ class RoomForm(forms.ModelForm):
 class RoomAdmin(admin.ModelAdmin):
     form = RoomForm
     inlines = [RoomIpRangeAdmin]
+    list_display = admin.ModelAdmin.list_display + ("ip_range_summary",)
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .prefetch_related(
+                Prefetch("ip_ranges", queryset=models.RoomIpRange.objects.order_by("pk"))
+            )
+        )
+
+    @admin.display(description="IP ranges")
+    def ip_range_summary(self, room: models.Room) -> str:
+        ip_ranges = room.ip_ranges.all()
+        if not ip_ranges:
+            return "No IP ranges set"
+
+        preview_limit = 2
+        summary = ", ".join(str(ip_range) for ip_range in ip_ranges[:preview_limit])
+        remaining_count = len(ip_ranges) - preview_limit
+        if remaining_count > 0:
+            summary += f" (+{remaining_count} more)"
+        return summary
 
 
 @admin.display(description="Email")
