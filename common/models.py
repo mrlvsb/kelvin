@@ -70,7 +70,7 @@ class Subject(models.Model):
     abbr = models.CharField(max_length=10)
 
     def __str__(self):
-        return self.name
+        return f"{self.abbr} - {self.name}"
 
     def as_dict(self):
         return {"name": self.name, "abbr": self.abbr}
