@@ -148,3 +148,13 @@ Then you can start a worker with the following command (in kelvin root folder):
 ```bash
 uv run manage.py rqworker default evaluator --with-scheduler
 ```
+
+### Assignment deadline reminders
+
+Set the lead times in `kelvin/local_settings.py`.
+
+```python
+DEADLINE_REMINDER_HOURS = [24, 3, 1]
+```
+
+Use positive whole hours. An empty list disables reminders. The existing `email-send` job sends reminders to enrolled students until they submit the assignment. If the job is missing, register it with `python manage.py task_send_email`.

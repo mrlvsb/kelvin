@@ -1,0 +1,13 @@
+<p>
+    Termín odevzdání úlohy <b>{{ assignment.task.name }}</b>
+    v předmětu {{ assignment.task.subject.name }} je
+    <b>{{ assignment.deadline|date:"j.n.Y H:i T" }}</b>.
+</p>
+<p><a href="{{ url }}">Otevřít úlohu v Kelvinu</a><br>{{ url }}</p>
+<hr>
+<p>
+    The deadline for <b>{{ assignment.task.name }}</b>
+    in {{ assignment.task.subject.name }} is
+    <b>{{ assignment.deadline|date:"j.n.Y H:i T" }}</b>.
+</p>
+<p><a href="{{ url }}">Open the assignment in Kelvin</a></p>

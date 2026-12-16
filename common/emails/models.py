@@ -12,6 +12,12 @@ class Email(models.Model):
         indexes = [
             models.Index(name="sent_at", fields=["sent_at"]),
         ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["reminder_assignment", "receiver", "reminder_deadline", "reminder_hours"],
+                name="unique_assignment_deadline_reminder",
+            ),
+        ]
 
     subject = models.TextField()
     text = models.TextField()
@@ -24,6 +30,11 @@ class Email(models.Model):
     # How many times have we attempted to send this e-mail?
     attempt_count = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+    reminder_assignment = models.ForeignKey(
+        "common.AssignedTask", on_delete=models.CASCADE, null=True
+    )
+    reminder_deadline = models.DateTimeField(null=True)
+    reminder_hours = models.PositiveIntegerField(null=True)
 
     @staticmethod
     def create(subject: str, text: str, receiver: User) -> "Email":
