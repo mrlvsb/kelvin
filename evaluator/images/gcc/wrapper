@@ -1,2 +1,12 @@
 #!/bin/sh
-/usr/bin/$(basename $0) -fdiagnostics-color=always "$@" ${PIPE_FLAGS} ${LD_FLAGS}
+compiler="/usr/bin/${0##*/}"
+set -- -fdiagnostics-color=always "$@"
+# One flag per line, so that a flag can contain spaces
+if [ -n "$KELVIN_COMPILER_FLAGS" ]; then
+    while IFS= read -r flag; do
+        set -- "$@" "$flag"
+    done <<FLAGS
+$KELVIN_COMPILER_FLAGS
+FLAGS
+fi
+exec "$compiler" "$@"

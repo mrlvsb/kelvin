@@ -68,11 +68,12 @@ The errors and warnings are shown in the Result tab.
 ```yaml
 pipeline:
   - type: gcc
-    flags: -Wall -Wextra -g -fsanitize=address    # Flags for the gcc/g++ compiler.
-    output: main                                  # Built executable name <strong>-o main</strong>
-    ldflags: <string>                             # Linker flags for the gcc/g++ compiler.
-    cmakeflags: <string>                          # CMake flags, if CMakeLists.txt is used.
-    makeflags: <string>                           # Makefile flags, if Makefile is used.
+    flags: -Wall -Wextra -g -fsanitize=address    # Flags for the gcc/g++ compiler, added to every compiler call.
+    output: main                                  # Built executable name (without a directory), default: main
+    ldflags: <string or list>                     # Linker flags for the gcc/g++ compiler.
+    cmakeflags: <string or list>                  # CMake flags, if CMakeLists.txt is used.
+    makeflags: <string or list>                   # Makefile flags, if Makefile is used.
+    timeout: 120s                                 # Time limit of the whole build, default: 120s (at most the workflow timeout)
 ```
 
 ### d) Rust (cargo)

@@ -1,0 +1,163 @@
+---
+sidebar_position: 4
+title: Evaluator Jobs and the Sandbox
+---
+
+The evaluator runs the jobs of a task's pipeline. Jobs are being moved from the legacy Docker
+pipes to the new `Job` structure, one job at a time. This page describes the new structure, which
+any job can use, and then the `gcc` job, which is the first one built on top of it.
+
+## Legacy pipes and new jobs
+
+A legacy `DockerPipe` runs the image's entrypoint (`entry.py`) in a container. The entrypoint runs
+the student's code and writes `result.html` and `piperesult.json` into `/work`, and the evaluator
+shows that HTML in the report.
+
+A new `Job` keeps the logic in the evaluator. Only the commands that need the student's code run in
+the sandbox, and the sandbox returns plain text and an exit code. The evaluator decides what to do
+next and generates the HTML report itself. It looks at files in `/work` only after the containers
+have been removed, and never follows symlinks.
+
+```mermaid
+flowchart TD
+    parse["parse_config_jobs<br/>validates the config"] --> job["Job.run<br/>(e.g. GccJob)"]
+    job -- "command (argv)" --> sandbox["run_in_sandbox<br/>one new container per command"]
+    sandbox -- "exit code + output" --> job
+    job -- "output, file names" --> render["report.py<br/>escapes and renders"]
+    render --> result["html of the job<br/>(Result tab)"]
+    classDef untrusted stroke:#d33,stroke-dasharray:5 4
+    class sandbox untrusted
+```
+
+## Running a command in the sandbox
+
+`run_in_sandbox(paths, image, cmd, limits, timeout, max_output, env)` runs one command in a new
+container and returns a `SandboxResult` with the exit code (`None` on timeout), the output, and
+whether the output was truncated or the container ran out of memory.
+
+```mermaid
+sequenceDiagram
+    participant E as Evaluator
+    participant D as Docker daemon
+    participant C as Container
+    E->>D: containers.create(image, command, limits, name)
+    Note over D: never pulls a missing image
+    E->>D: start()
+    D->>C: PID 1: timeout -s KILL (timeout + 30 s)
+    E->>D: wait(timeout)
+    alt finished in time
+        C-->>D: exits
+        D-->>E: exit code
+    else timeout
+        E->>D: kill(), then wait()
+    end
+    E->>D: logs()
+    D-->>E: stdout + stderr as one stream
+    E->>D: reload(), read State.OOMKilled
+    E->>D: remove the container by name, always (finally)
+```
+
+The command that the container runs is:
+
+```text
+timeout -s KILL <timeout + 30 s> sh -c 'exec "$@" 2>&1' sh <cmd...>
+```
+
+- The timeout is enforced by the evaluator through the Docker API: `wait(timeout)`, then `kill()`.
+  Docker has no option that limits how long a container runs, so `timeout` as PID 1 is only a
+  fallback: if the evaluator dies before it can kill the container, the command is killed 30 s
+  after its timeout, and the container stops by itself.
+- `2>&1` points stdout and stderr to the same pipe inside the container, so the output keeps the
+  order in which it was written.
+- The container is always removed in `finally`, which also kills processes left running in the
+  background. If the removal fails, the error is only logged, so that it does not replace the
+  result.
+- The container gets its name before it is created, and the job timeout of rq (`SIGALRM`) is
+  delayed until `create` returns. Otherwise an interrupted `create` could leave a container behind
+  that the evaluator does not know about.
+
+| Option | Value |
+| --- | --- |
+| user | the uid and gid of the evaluator |
+| capabilities | all dropped, `no-new-privileges` |
+| processes | at most 256 (`pids_limit`) |
+| memory | the job limit, without swap |
+| file size | `fsize` ulimit, 16 MiB for `kelvin/gcc` |
+| core dumps | disabled (`core` ulimit 0), so crashes do not store cores on the host |
+| network | `none`, or `bridge` if configured |
+| mounts | the submission at `/work`, the task's `template` read-only at `/template` |
+| log | json-file, at most 2 × 2 MB |
+| label | `kelvin.sandbox` |
+
+The sandbox containers can be listed with `docker ps --filter label=kelvin.sandbox`.
+
+## Rendering the report
+
+```mermaid
+flowchart LR
+    bytes["raw output<br/>(last 256 KiB)"] --> clean["decode UTF-8, keep only<br/>colour sequences,<br/>html.escape"]
+    clean --> element["kelvin-terminal-output"]
+    element --> browser["browser: innerText<br/>+ ansi_up colours"]
+```
+
+- Each command is shown as `$ command` (at most 4 KiB), followed by its output and a note if the
+  output was cut.
+- Only complete colour sequences (`ESC [ … m`) are kept, everything else is removed. ansi_up would
+  turn OSC 8 hyperlinks into clickable links, and it stops rendering at a malformed sequence.
+- The element replaces its content with its own text, so only escaped text may be put inside it.
+
+## The gcc job
+
+The `gcc` job builds a C/C++ submission with CMake, make, or by compiling all sources directly.
+
+### Build steps
+
+```mermaid
+flowchart TD
+    start["prepare the image and limits,<br/>start the build deadline"] --> cmakeq(["CMakeLists.txt?"])
+    cmakeq -- yes --> cmake["cmake cmakeflags ."]
+    cmakeq -- no --> makeq
+    cmake --> makeq(["Makefile?"])
+    makeq -- yes --> make["make makeflags"]
+    makeq -- no --> gcc["gcc or g++ ./a.c ./b.c -o main flags ldflags"]
+    make --> outq(["file called output exists?"])
+    gcc --> outq
+    outq -- no --> rename["rename the single built<br/>executable to output"]
+    outq -- yes --> ok["Compilation succeeded"]
+    rename --> ok
+```
+
+- The Makefile is looked up again after CMake, because CMake generates it.
+- If any step times out or exits with a non-zero code, the build stops and the report ends with a
+  red status line. A failed step that was killed for lack of memory is reported as "ran out of
+  memory".
+- Source paths are passed as `./name`, so a file called `-fplugin=x.c` is not read as an option.
+- `output` has to be a plain file name. If no file of that name was built, the single executable
+  is renamed to it; if there are several, the build fails and at most 10 of their names are listed.
+- The whole build has one deadline: the job's `timeout` (120 s by default) or the workflow timeout,
+  whichever is shorter. Each step gets the time that is left.
+
+### Compiler wrapper
+
+The teacher's `flags` must also apply when a student's Makefile calls `gcc` directly and ignores
+`CFLAGS`. The `kelvin/gcc` image therefore contains a small shell script installed as
+`/wrapper/gcc`, `/wrapper/cc` and `/wrapper/g++`. The gcc job puts `/wrapper` in front of `PATH`
+for the CMake and make steps.
+
+```mermaid
+flowchart LR
+    make["make runs:<br/>gcc main.c -o prog"] --> path["PATH lookup<br/>/wrapper first"]
+    path --> wrapper["/wrapper/gcc"]
+    wrapper --> real["/usr/bin/gcc -fdiagnostics-color=always<br/>main.c -o prog + teacher flags"]
+    env["KELVIN_COMPILER_FLAGS<br/>(one flag per line)"] -.-> wrapper
+```
+
+- The wrapper adds `-fdiagnostics-color=always`, because gcc does not colour its output when it is
+  not a terminal.
+- The flags come from the `KELVIN_COMPILER_FLAGS` environment variable, one flag per line, so a flag
+  can contain spaces. They are appended after the original arguments. Empty flags and flags with a
+  line break are rejected when the config is parsed.
+- The direct gcc step gets no `KELVIN_COMPILER_FLAGS`, because the flags are already in its
+  command.
+- The wrapper is not on the image's own `PATH`, so other images based on `kelvin/gcc` (e.g.
+  clang-tidy) are not affected.
